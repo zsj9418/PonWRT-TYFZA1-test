@@ -68,11 +68,11 @@ jobs:
             echo "## $TAG"
             echo ""
             echo "- 基于上游 $(git rev-parse --short HEAD)"
-            echo "- 追加：lucky、Vantage 主题+应用、openvpn-openssl、zerotier + LuCI、mosquitto-client-ssl"
+            echo "- 追加：lucky、maofan 主题+应用+数据+stun、honk 面板+核心、luci-app-unishare"
           } >> RELEASE_NOTES.md
 
           git add -A
-          git commit -m "ci: upstream $(git rev-parse --short HEAD) + lucky/vantage/zerotier/openvpn/mosquitto"
+          git commit -m "ci: upstream $(git rev-parse --short HEAD) + lucky/maofan/honk/unishare"
           git push --force origin ci-build
 
           git tag -f "$TAG"
