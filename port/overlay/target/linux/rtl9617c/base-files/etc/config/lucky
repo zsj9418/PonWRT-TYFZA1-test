@@ -1,0 +1,8 @@
+# 预置的 lucky 配置：让 LuCI 的 Lucky 页面在核心未安装时也能正常打开，
+# 并在页面里上传核心安装。内容与 lucky 核心包 files/luckyuci 一致，
+# 装核心 apk 时会被当作 conffile 保留，不会冲突。
+config lucky
+	option enabled '1'
+	option logger '1'
+	option watchdog '0'
+	option configdir '/etc/config/lucky.daji'

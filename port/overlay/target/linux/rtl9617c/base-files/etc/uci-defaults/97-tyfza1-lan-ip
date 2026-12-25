@@ -1,0 +1,13 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# 首次开机：LAN 默认地址由 192.168.1.1 改为 192.168.3.3。
+# 掩码仍为 /24，dnsmasq 的 DHCP 段会自动跟随接口子网变为 192.168.3.x。
+# 只在“空白”或“旧默认 192.168.1.1”时改写，用户自己改过的 LAN 地址不动。
+cur=$(uci -q get network.lan.ipaddr)
+case "$cur" in
+	''|'192.168.1.1') ;;
+	*) exit 0 ;;
+esac
+uci -q set network.lan.ipaddr='192.168.3.3'
+uci -q commit network
+exit 0

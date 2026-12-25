@@ -1,0 +1,4 @@
+#!/bin/sh
+# 首次开机：建 lucky 的运行配置目录（核心自己会往里写，但目录要先在）
+mkdir -p /etc/config/lucky.daji
+exit 0

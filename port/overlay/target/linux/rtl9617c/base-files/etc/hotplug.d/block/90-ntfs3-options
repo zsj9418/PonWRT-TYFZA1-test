@@ -1,0 +1,28 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# ntfs3 硬盘挂载参数：rw,relatime,uid=65534,gid=65534,force,iocharset=utf8
+#   uid/gid=65534 即 nobody/nogroup；iocharset=utf8 保证中文文件名正常显示；
+#   force 允许挂载有脏标志的分区为可写；relatime 减少元数据写入。
+#
+# block-mount 的 30-block 会先用默认参数自动挂载，本脚本编号 90，在其之后执行：
+# 先卸掉默认挂载，再用上面的参数重挂一次。仅处理 ntfs3。
+[ "$ACTION" = "add" ] || exit 0
+case "$DEVNAME" in
+	sd*|mmcblk*|nvme*) ;;
+	*) exit 0 ;;
+esac
+
+dev="/dev/$DEVNAME"
+opts="rw,relatime,uid=65534,gid=65534,force,iocharset=utf8"
+
+info="$(block info "$dev" 2>/dev/null)" || exit 0
+printf '%s\n' "$info" | grep -q 'TYPE="ntfs3"' || exit 0
+
+mnt="$(printf '%s\n' "$info" | sed -n 's/.*MOUNT="\([^"]*\)".*/\1/p' | head -n1)"
+[ -n "$mnt" ] || mnt="/mnt/$DEVNAME"
+mkdir -p "$mnt"
+
+# 卸载默认挂载（若有），再用中文友好参数重挂
+umount "$mnt" 2>/dev/null
+mount -t ntfs3 -o "$opts" "$dev" "$mnt" 2>/dev/null || true
+exit 0

@@ -1,0 +1,19 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# 首次开机：默认时区改为新加坡（SGT-8，即 UTC+8）。
+#
+# 上游 95-tyfza1-timezone 在时区为空时会先写成 Asia/Shanghai；本脚本编号 97，
+# 按文件名顺序在其之后执行，因此最终结果固定为新加坡。
+# 只在“空白”或“上游旧默认(Asia/Shanghai/CST-8)”时改写，用户自己设过的时区不动。
+zone=$(uci -q get 'system.@system[0].zonename')
+timezone=$(uci -q get 'system.@system[0].timezone')
+case "$zone|$timezone" in
+	'|'|'Asia/Shanghai|CST-8') ;;
+	*) exit 0 ;;
+esac
+uci -q batch <<'EOF'
+set system.@system[0].timezone='SGT-8'
+set system.@system[0].zonename='Asia/Singapore'
+commit system
+EOF
+exit 0
