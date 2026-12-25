@@ -199,13 +199,8 @@ jobs:
         run: |
           set -u
           cd sources/openwrt
-          for line in \
-            'src-git lucky https://github.com/gdy666/luci-app-lucky.git' \
-            'src-git maofan https://github.com/huladabang/luci-theme-maofan.git' \
-            'src-git small https://github.com/kenzok8/small.git'; do
-            name=$(echo "$line" | cut -d' ' -f2)
-            grep -q "^src-git $name " feeds.conf || echo "$line" >> feeds.conf
-          done
+          # 用仓库里已打补丁的 feeds.conf（官方 packages/luci + lucky/maofan/small）
+          cp "$GITHUB_WORKSPACE/configs/feeds.conf" feeds.conf
           ./scripts/feeds update -f lucky maofan small
           ./scripts/feeds install -f lucky luci-app-lucky luci-theme-maofan luci-app-maofan maofan-data maofan-stun luci-app-honk honk
           echo "--- package/feeds/lucky ---"; ls package/feeds/lucky || true
@@ -249,9 +244,11 @@ jobs:
           for u in \
             'https://raw.githubusercontent.com/kenzok8/small/HEAD/luci-app-honk/Makefile' \
             'https://raw.githubusercontent.com/kenzok8/small/HEAD/honk/Makefile'; do
-            curl -fsSL -o /dev/null "$u" || { echo "::error::honk 源码缺失：$u"; exit 1; }
+            code=$(curl -sSL -o /dev/null -w '%{http_code}' --retry 4 --retry-delay 3 --retry-all-errors "$u" 2>/dev/null || echo 000)
+            if [ "$code" = 404 ]; then echo "::error::honk 源码路径不存在（404）：$u"; exit 1
+            elif [ "$code" != 200 ]; then echo "::warning::honk 源码暂时取不到（HTTP $code），跳过：$u"; fi
           done
-          echo "honk 面板 + 核心源码位置存在"
+          echo "honk 面板 + 核心源码位置检查完成"
 
           echo "--- 验证 maofan 四件套源码可达 ---"
           git ls-remote --exit-code https://github.com/huladabang/luci-theme-maofan.git HEAD >/dev/null 2>&1 \
@@ -261,9 +258,11 @@ jobs:
             'https://raw.githubusercontent.com/huladabang/luci-theme-maofan/HEAD/packages/luci-app-maofan/Makefile' \
             'https://raw.githubusercontent.com/huladabang/luci-theme-maofan/HEAD/packages/maofan-data/Makefile' \
             'https://raw.githubusercontent.com/huladabang/luci-theme-maofan/HEAD/packages/maofan-stun/Makefile'; do
-            curl -fsSL -o /dev/null "$u" || { echo "::error::maofan 源码缺失：$u"; exit 1; }
+            code=$(curl -sSL -o /dev/null -w '%{http_code}' --retry 4 --retry-delay 3 --retry-all-errors "$u" 2>/dev/null || echo 000)
+            if [ "$code" = 404 ]; then echo "::error::maofan 源码路径不存在（404）：$u"; exit 1
+            elif [ "$code" != 200 ]; then echo "::warning::maofan 源码暂时取不到（HTTP $code），跳过：$u"; fi
           done
-          echo "maofan 四件套源码位置存在"
+          echo "maofan 四件套源码位置检查完成"
 
           echo "--- 验证 unishare 三件套源码可达 ---"
           git ls-remote --exit-code https://github.com/linkease/nas-packages-luci.git HEAD >/dev/null 2>&1 \
@@ -274,9 +273,11 @@ jobs:
             'https://raw.githubusercontent.com/linkease/nas-packages-luci/master/luci/luci-app-unishare/Makefile' \
             'https://raw.githubusercontent.com/linkease/nas-packages/master/network/services/unishare/Makefile' \
             'https://raw.githubusercontent.com/linkease/nas-packages/master/network/services/webdav2/Makefile'; do
-            curl -fsSL -o /dev/null "$u" || { echo "::error::unishare 源码缺失：$u"; exit 1; }
+            code=$(curl -sSL -o /dev/null -w '%{http_code}' --retry 4 --retry-delay 3 --retry-all-errors "$u" 2>/dev/null || echo 000)
+            if [ "$code" = 404 ]; then echo "::error::unishare 源码路径不存在（404）：$u"; exit 1
+            elif [ "$code" != 200 ]; then echo "::warning::unishare 源码暂时取不到（HTTP $code），跳过：$u"; fi
           done
-          echo "unishare 三件套源码位置存在"
+          echo "unishare 三件套源码位置检查完成"
 
       - name: 验证结果汇总
         run: |
