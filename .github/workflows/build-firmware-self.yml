@@ -1,14 +1,13 @@
 name: Build firmware (self-contained)
 
-# 一条龙：拉上游最新代码 → 打我的补丁（lucky 界面 / Vantage / openvpn / zerotier / mosquitto）
+# 一条龙：拉上游最新代码 → 打我的补丁（lucky / maofan / honk / unishare）
 #        → 验证补丁 → 装依赖 → 编译 → 打包 → 直接发布 Release
-#
-# lucky 核心（lucky 包）太大：只编成 apk（=m）不装进固件，作为 Release 附件单独提供。
-# lucky 的 LuCI 界面（luci-app-lucky）装进固件，它的 +lucky 依赖在 prepare 阶段被去掉。
+# 不再去叫上游的 build-release.yml，也不推标签，跑一次就出可下载的文件。
 #
 # 用法：Actions → Build firmware (self-contained) → Run workflow
 #   mode = check ：只验证补丁（静态检查 + 真实拉 feeds 试安装），约 5 分钟，不编译不发布
 #   mode = full  ：先验证，验证通过才编译并发布 Release，约 80 分钟
+# 产物：https://github.com/tanghuafu/PonWRT-TYFZA1/releases
 
 on:
   workflow_dispatch:
@@ -64,10 +63,22 @@ jobs:
           git config user.name  "lucky-build-bot"
           git config user.email "lucky-build-bot@users.noreply.github.com"
           cp apply-lucky-extra.sh "$RUNNER_TEMP/apply-lucky-extra.sh"
+          # 预置文件（Lucky 的 /etc/config/lucky、时区/LAN/ntfs3 叠加文件）先收好：
+          # 后面 reset --hard 会把本仓库的文件全换成上游树，不收就丢。
+          rm -rf "$RUNNER_TEMP/keep-bf"; mkdir -p "$RUNNER_TEMP/keep-bf"
+          if [ -d port/overlay/target/linux/rtl9617c/base-files ]; then
+            cp -a port/overlay/target/linux/rtl9617c/base-files/. "$RUNNER_TEMP/keep-bf/"
+            echo "预置文件已备份：$(find "$RUNNER_TEMP/keep-bf" -type f | wc -l) 个"
+          else
+            echo "::warning::仓库里没有 port/overlay/target/linux/rtl9617c/base-files/：Lucky 页面可能报错，时区/LAN/ntfs3 叠加文件也不会进固件"
+          fi
           git remote add upstream https://github.com/LeoooChen/PonWRT-TYFZA1.git
           git fetch upstream main
           git checkout -B ci-build
           git reset --hard FETCH_HEAD
+          # 合并回上游树（cp -a 只补自己的文件，上游原有的 base-files 不动）
+          mkdir -p port/overlay/target/linux/rtl9617c/base-files
+          cp -a "$RUNNER_TEMP/keep-bf/." port/overlay/target/linux/rtl9617c/base-files/
           sh "$RUNNER_TEMP/apply-lucky-extra.sh" .
           VERSION="$(cat VERSION 2>/dev/null || echo 0.0.0)"
           TAG="v${VERSION}-lucky-r${GITHUB_RUN_NUMBER}"
@@ -82,28 +93,80 @@ jobs:
 
           grep -qx 'src-git lucky https://github.com/gdy666/luci-app-lucky.git' configs/feeds.conf \
             || bad "configs/feeds.conf 里没有 lucky feed 行"
-          grep -qx 'src-git vantage https://github.com/anothaDev/luci-theme-vantage.git' configs/feeds.conf \
-            || bad "configs/feeds.conf 里没有 vantage feed 行"
-          if grep -Eq '^src-git (lucky|vantage) [^ ]+\^[0-9a-fA-F]{6,}' configs/feeds.conf; then
+          grep -qx 'src-git maofan https://github.com/huladabang/luci-theme-maofan.git' configs/feeds.conf \
+            || bad "configs/feeds.conf 里没有 maofan feed 行"
+          grep -qx 'src-git small https://github.com/kenzok8/small.git' configs/feeds.conf \
+            || bad "configs/feeds.conf 里没有 small feed 行（honk 来源）"
+          if grep -Eq '^src-git (lucky|maofan|small) [^ ]+\^[0-9a-fA-F]{6,}' configs/feeds.conf; then
             bad "feeds 里还有 ^commit 固定版本，应先改成跟随最新"
           fi
 
-          for c in luci-app-lucky luci-theme-vantage luci-app-vantage \
-                   openvpn-openssl zerotier mosquitto-client-ssl; do
+          for c in luci-app-lucky luci-theme-maofan luci-app-maofan maofan-data maofan-stun \
+                   luci-app-honk honk; do
             grep -qx "CONFIG_PACKAGE_${c}=y" port/configs/tyfza1-compat.config \
               || bad "tyfza1-compat.config 里缺 CONFIG_PACKAGE_${c}=y"
           done
+          # 精简：这些旧插件不应再出现在固件配置里
+          for c in luci-theme-vantage luci-app-vantage openvpn-openssl zerotier mosquitto-client-ssl; do
+            grep -qx "CONFIG_PACKAGE_${c}=y" port/configs/tyfza1-compat.config \
+              && bad "tyfza1-compat.config 里还有已删除的 CONFIG_PACKAGE_${c}=y"
+          done
 
-          grep -qx 'CONFIG_PACKAGE_lucky=m' port/configs/tyfza1-compat.config \
-            || bad "缺少 CONFIG_PACKAGE_lucky=m（lucky 核心必须只编不装）"
-          if grep -qx 'CONFIG_PACKAGE_lucky=y' port/configs/tyfza1-compat.config; then
-            bad "CONFIG_PACKAGE_lucky=y 还在：lucky 核心会被塞进固件，固件会变大"
+          if grep -Eq '^CONFIG_PACKAGE_lucky=' port/configs/tyfza1-compat.config; then
+            bad "compat.config 里出现了 CONFIG_PACKAGE_lucky=：上游 scripts/embed_kmods.sh 会把这个文件里所有 =m 的包 apk fetch 预置进 /usr/share/tyfza1/kmods/，核心又以离线包形式塞回固件（实测 +13.7MB）。lucky 的选择只能写 .config"
           fi
+          grep -q 'CONFIG_PACKAGE_\$pkg=m' scripts/prepare_luci_feeds.sh \
+            || bad "prepare_luci_feeds.sh 里没有把 lucky=m 写进 .config 的逻辑"
+          grep -qx 'CONFIG_CCACHE=y' port/configs/tyfza1-compat.config \
+            || echo "::warning::没有 CONFIG_CCACHE=y：这次不会用 ccache，编译更慢（不影响固件内容）。把仓库里的 apply-lucky-extra.sh 换成 10765 字节那版即可"
 
           grep -q 'tyfza1-extra BEGIN' scripts/prepare_luci_feeds.sh \
             || bad "prepare_luci_feeds.sh 没被追加"
           grep -q 'LUCI_DEPENDS' scripts/prepare_luci_feeds.sh \
             || bad "prepare_luci_feeds.sh 里没有剥离 +lucky 依赖的逻辑"
+          grep -q 'LUCKY_MENU' scripts/prepare_luci_feeds.sh \
+            || bad "prepare_luci_feeds.sh 里没有去掉菜单 depends.uci 的逻辑（核心没装时 LuCI 会隐藏 Lucky 菜单）"
+
+          # 网络共享 → unishare：关掉 samba4 菜单、保留 samba4-server、加上 unishare
+          grep -qx 'CONFIG_PACKAGE_luci-app-unishare=y' port/configs/tyfza1-compat.config \
+            || bad "tyfza1-compat.config 里缺 CONFIG_PACKAGE_luci-app-unishare=y"
+          grep -qx '# CONFIG_PACKAGE_luci-app-samba4 is not set' port/configs/tyfza1-compat.config \
+            || bad "没有关掉上游网络共享菜单 luci-app-samba4"
+          grep -qx 'CONFIG_PACKAGE_samba4-server=y' port/configs/tyfza1-compat.config \
+            || bad "samba4-server 没了：它是 unishare 的后端依赖，删了 unishare 装不上"
+          grep -q 'unishare' scripts/prepare_luci_feeds.sh \
+            || bad "prepare_luci_feeds.sh 里没有 unishare 源码拉取逻辑"
+
+          # 软件源：严格 5 条，base-files.mk 里不能残留 video
+          if grep -q 'telephony video' port/overlay/target/linux/rtl9617c/base-files.mk; then
+            bad "base-files.mk 里还有 video feed（应为 base/luci/packages/routing/telephony）"
+          fi
+
+          # 叠加文件：时区新加坡 / LAN 192.168.3.3 / ntfs3 挂载参数
+          for f in etc/uci-defaults/97-tyfza1-timezone-sg etc/uci-defaults/97-tyfza1-lan-ip \
+                   etc/hotplug.d/block/90-ntfs3-options; do
+            [ -f "port/overlay/target/linux/rtl9617c/base-files/$f" ] || bad "叠加文件缺失：$f"
+          done
+          grep -q 'Asia/Singapore' port/overlay/target/linux/rtl9617c/base-files/etc/uci-defaults/97-tyfza1-timezone-sg \
+            || bad "97-tyfza1-timezone-sg 里没有 Asia/Singapore"
+          grep -q '192.168.3.3' port/overlay/target/linux/rtl9617c/base-files/etc/uci-defaults/97-tyfza1-lan-ip \
+            || bad "97-tyfza1-lan-ip 里没有 192.168.3.3"
+          grep -q 'iocharset=utf8' port/overlay/target/linux/rtl9617c/base-files/etc/hotplug.d/block/90-ntfs3-options \
+            || bad "90-ntfs3-options 里没有 iocharset=utf8"
+
+          # 预置文件：Lucky 页面配置 + 96-lucky-dir
+          BF=port/overlay/target/linux/rtl9617c/base-files
+          for f in etc/config/lucky etc/uci-defaults/96-lucky-dir; do
+            [ -f "$BF/$f" ] || bad "预置文件缺失：$BF/$f"
+          done
+          # 精简：openvpn-8894 那套叠加文件应已删除（openvpn 已移除）
+          for f in etc/init.d/openvpn-8894 etc/openvpn/openvpn-8894.conf \
+                   etc/uci-defaults/97-openvpn-8894-enable; do
+            [ -f "$BF/$f" ] && bad "openvpn-8894 叠加文件还在：$BF/$f（应随 openvpn 一起删除）"
+          done
+          grep -q '^config lucky' "$BF/etc/config/lucky" 2>/dev/null \
+            || bad "base-files/etc/config/lucky 里没有 config lucky 段（Lucky 页面会报错）"
+          echo "预置文件：$(find "$BF" -type f 2>/dev/null | wc -l) 个"
           sh -n scripts/prepare_luci_feeds.sh || bad "prepare_luci_feeds.sh 语法错误"
           sh -n "$RUNNER_TEMP/apply-lucky-extra.sh" || bad "apply-lucky-extra.sh 语法错误"
 
@@ -138,59 +201,98 @@ jobs:
           cd sources/openwrt
           for line in \
             'src-git lucky https://github.com/gdy666/luci-app-lucky.git' \
-            'src-git vantage https://github.com/anothaDev/luci-theme-vantage.git'; do
+            'src-git maofan https://github.com/huladabang/luci-theme-maofan.git' \
+            'src-git small https://github.com/kenzok8/small.git'; do
             name=$(echo "$line" | cut -d' ' -f2)
             grep -q "^src-git $name " feeds.conf || echo "$line" >> feeds.conf
           done
-          ./scripts/feeds update -f lucky vantage
-          ./scripts/feeds install -f lucky luci-app-lucky luci-theme-vantage luci-app-vantage
+          ./scripts/feeds update -f lucky maofan small
+          ./scripts/feeds install -f lucky luci-app-lucky luci-theme-maofan luci-app-maofan maofan-data maofan-stun luci-app-honk honk
           echo "--- package/feeds/lucky ---"; ls package/feeds/lucky || true
-          echo "--- package/feeds/vantage ---"; ls package/feeds/vantage || true
+          echo "--- package/feeds/maofan ---"; ls package/feeds/maofan || true
+          echo "--- package/feeds/small (honk) ---"; ls package/feeds/small 2>/dev/null | grep -i honk || true
 
-          echo "--- 检查 +lucky 依赖能否剥掉 ---"
+          echo "--- 验证 +lucky 依赖能剥掉（核心才不会进固件）---"
           MK=feeds/lucky/luci-app-lucky/Makefile
           if [ ! -f "$MK" ]; then
             echo "::error::找不到 $MK"
             exit 1
           fi
-          echo "原始依赖：$(grep '^LUCI_DEPENDS' "$MK")"
+          echo "原始：$(grep '^LUCI_DEPENDS' "$MK")"
           sed -i -E '/LUCI_DEPENDS/ s/\+lucky[[:space:]]*//' "$MK"
-          echo "剥离后：  $(grep '^LUCI_DEPENDS' "$MK")"
+          echo "剥离：$(grep '^LUCI_DEPENDS' "$MK")"
           if grep -q '^LUCI_DEPENDS:=.*+lucky' "$MK"; then
-            echo "::error::+lucky 依赖没剥掉，lucky 核心会被拉进固件"
+            echo "::error::+lucky 没剥掉，lucky 核心会被拉进固件"
+            exit 1
+          fi
+          echo "--- lucky 核心包体积参考（arm64 原始 tar.gz）---"
+          gh api repos/gdy666/lucky/releases/latest --jq '.assets[] | select(.name|test("Linux_arm64.tar.gz$")) | "\(.name)  \(.size/1048576|floor) MB"'
+
+          echo "--- 验证 LuCI 菜单能显示（不带 /etc/config/lucky 也不会被藏起来）---"
+          MENU=feeds/lucky/luci-app-lucky/root/usr/share/luci/menu.d/luci-app-lucky.json
+          if [ ! -f "$MENU" ]; then
+            echo "::error::找不到 $MENU"
+            exit 1
+          fi
+          echo "原始：$(tr -d '\n\t' < "$MENU")"
+          sed -i -e '/"uci": { "lucky": true }/d' \
+                 -e 's/\("acl": \[ "luci-app-lucky" \]\),/\1/' "$MENU"
+          echo "剥离：$(tr -d '\n\t' < "$MENU")"
+          if grep -q '"uci"' "$MENU"; then
+            echo "::error::菜单的 depends.uci 没去掉，核心没装时 LuCI 会隐藏 Lucky 菜单"
             exit 1
           fi
 
-          if ./scripts/feeds install -f openvpn-openssl zerotier mosquitto-client-ssl; then
-            echo "openvpn / zerotier / mosquitto 也能解析"
-          else
-            echo "::warning::官方 feed 里的 openvpn / zerotier / mosquitto 未全部解析（可能 feeds 未 update -a），编译时若报错先看这行"
-          fi
-          gh api repos/immortalwrt/luci/contents/applications/luci-app-zerotier/Makefile \
-            --jq '.size' >/dev/null \
-            || { echo "::error::immortalwrt/luci 里找不到 applications/luci-app-zerotier/Makefile"; exit 1; }
-          echo "luci-app-zerotier 源码位置存在"
+          echo "--- 验证 honk 面板/核心源码可达（kenzok8/small）---"
+          git ls-remote --exit-code https://github.com/kenzok8/small.git HEAD >/dev/null 2>&1 \
+            || { echo "::error::kenzok8/small 拉不到"; exit 1; }
+          for u in \
+            'https://raw.githubusercontent.com/kenzok8/small/HEAD/luci-app-honk/Makefile' \
+            'https://raw.githubusercontent.com/kenzok8/small/HEAD/honk/Makefile'; do
+            curl -fsSL -o /dev/null "$u" || { echo "::error::honk 源码缺失：$u"; exit 1; }
+          done
+          echo "honk 面板 + 核心源码位置存在"
+
+          echo "--- 验证 maofan 四件套源码可达 ---"
+          git ls-remote --exit-code https://github.com/huladabang/luci-theme-maofan.git HEAD >/dev/null 2>&1 \
+            || { echo "::error::huladabang/luci-theme-maofan 拉不到"; exit 1; }
+          for u in \
+            'https://raw.githubusercontent.com/huladabang/luci-theme-maofan/HEAD/packages/luci-theme-maofan/Makefile' \
+            'https://raw.githubusercontent.com/huladabang/luci-theme-maofan/HEAD/packages/luci-app-maofan/Makefile' \
+            'https://raw.githubusercontent.com/huladabang/luci-theme-maofan/HEAD/packages/maofan-data/Makefile' \
+            'https://raw.githubusercontent.com/huladabang/luci-theme-maofan/HEAD/packages/maofan-stun/Makefile'; do
+            curl -fsSL -o /dev/null "$u" || { echo "::error::maofan 源码缺失：$u"; exit 1; }
+          done
+          echo "maofan 四件套源码位置存在"
+
+          echo "--- 验证 unishare 三件套源码可达 ---"
+          git ls-remote --exit-code https://github.com/linkease/nas-packages-luci.git HEAD >/dev/null 2>&1 \
+            || { echo "::error::linkease/nas-packages-luci 拉不到"; exit 1; }
+          git ls-remote --exit-code https://github.com/linkease/nas-packages.git HEAD >/dev/null 2>&1 \
+            || { echo "::error::linkease/nas-packages 拉不到"; exit 1; }
+          for u in \
+            'https://raw.githubusercontent.com/linkease/nas-packages-luci/master/luci/luci-app-unishare/Makefile' \
+            'https://raw.githubusercontent.com/linkease/nas-packages/master/network/services/unishare/Makefile' \
+            'https://raw.githubusercontent.com/linkease/nas-packages/master/network/services/webdav2/Makefile'; do
+            curl -fsSL -o /dev/null "$u" || { echo "::error::unishare 源码缺失：$u"; exit 1; }
+          done
+          echo "unishare 三件套源码位置存在"
 
       - name: 验证结果汇总
+        run: |
+          echo "## 补丁验证通过 ✅" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 上游基线：$(git rev-parse --short HEAD)（$(git log -1 --format=%s)）" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 目标版本号：${TAG}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- lucky：https://github.com/gdy666/luci-app-lucky.git（跟随最新）" >> "$GITHUB_STEP_SUMMARY"
+          echo "- maofan 主题/应用/数据/stun：https://github.com/huladabang/luci-theme-maofan.git（跟随最新）" >> "$GITHUB_STEP_SUMMARY"
+          echo "- honk 面板/核心：https://github.com/kenzok8/small.git（跟随最新）" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${MODE:-check}" != full ]; then
+            echo "本次只做了验证，没有编译。要出固件请再跑一次，mode 选 **full**。" >> "$GITHUB_STEP_SUMMARY"
+          fi
         env:
           MODE: ${{ inputs.mode }}
-        run: |
-          {
-            echo "## 补丁验证通过 ✅"
-            echo ""
-            echo "- 上游基线：$(git rev-parse --short HEAD)（$(git log -1 --format=%s)）"
-            echo "- 目标版本号：${TAG}"
-            echo "- 装进固件：luci-app-lucky、Vantage 主题+应用、openvpn-openssl、zerotier + LuCI、mosquitto-client-ssl"
-            echo "- 只编不装：lucky（核心 apk 挂 Release 附件，后期单独装）"
-            echo "- lucky 界面依赖 +lucky 已剥离，不会把核心拉进固件"
-            echo "- lucky：https://github.com/gdy666/luci-app-lucky.git（跟随最新）"
-            echo "- Vantage：https://github.com/anothaDev/luci-theme-vantage.git（跟随最新）"
-            echo "- luci-app-zerotier：https://github.com/immortalwrt/luci.git（跟随最新）"
-            echo ""
-            if [ "${MODE}" != full ]; then
-              echo "本次只做了验证，没有编译。要出固件请再跑一次，mode 选 **full**。"
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------------- 编译发布
   build:
@@ -212,10 +314,22 @@ jobs:
           git config user.name  "lucky-build-bot"
           git config user.email "lucky-build-bot@users.noreply.github.com"
           cp apply-lucky-extra.sh "$RUNNER_TEMP/apply-lucky-extra.sh"
+          # 预置文件（Lucky 的 /etc/config/lucky、时区/LAN/ntfs3 叠加文件）先收好：
+          # 后面 reset --hard 会把本仓库的文件全换成上游树，不收就丢。
+          rm -rf "$RUNNER_TEMP/keep-bf"; mkdir -p "$RUNNER_TEMP/keep-bf"
+          if [ -d port/overlay/target/linux/rtl9617c/base-files ]; then
+            cp -a port/overlay/target/linux/rtl9617c/base-files/. "$RUNNER_TEMP/keep-bf/"
+            echo "预置文件已备份：$(find "$RUNNER_TEMP/keep-bf" -type f | wc -l) 个"
+          else
+            echo "::warning::仓库里没有 port/overlay/target/linux/rtl9617c/base-files/：Lucky 页面可能报错，时区/LAN/ntfs3 叠加文件也不会进固件"
+          fi
           git remote add upstream https://github.com/LeoooChen/PonWRT-TYFZA1.git
           git fetch upstream main
           git checkout -B ci-build
           git reset --hard FETCH_HEAD
+          # 合并回上游树（cp -a 只补自己的文件，上游原有的 base-files 不动）
+          mkdir -p port/overlay/target/linux/rtl9617c/base-files
+          cp -a "$RUNNER_TEMP/keep-bf/." port/overlay/target/linux/rtl9617c/base-files/
           sh "$RUNNER_TEMP/apply-lucky-extra.sh" .
           VERSION="$(cat VERSION 2>/dev/null || echo 0.0.0)"
           TAG="v${VERSION}-lucky-r${GITHUB_RUN_NUMBER}"
@@ -228,8 +342,9 @@ jobs:
           sudo apt-get install -y build-essential busybox clang-18 llvm-18 lld-18 flex bison gawk \
             gettext git libncurses-dev libssl-dev python3 python3-setuptools rsync unzip \
             zlib1g-dev file wget curl device-tree-compiler u-boot-tools swig \
-            libelf-dev python3-pyelftools python3-dev libfuse-dev pkgconf
+            libelf-dev python3-pyelftools python3-dev libfuse-dev pkgconf ccache
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          ccache --version | head -1
 
       - name: 拉 OpenWrt 源码
         run: sh port/scripts/prepare.sh sources/openwrt
@@ -243,7 +358,28 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: sources/openwrt/dl
-          key: openwrt-downloads-${{ runner.os }}-${{ hashFiles('port/sources.lock.json', 'configs/feeds.conf') }}
+          key: openwrt-dl-${{ runner.os }}-${{ hashFiles('port/sources.lock.json', 'configs/feeds.conf') }}
+          restore-keys: |
+            openwrt-dl-${{ runner.os }}-
+
+      # 编译缓存：第二次跑大部分目标文件直接命中，省掉 30–50 分钟
+      - name: 恢复编译缓存（ccache）
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ccache-${{ runner.os }}-
+
+      # 可选：工具链缓存。省 15–20 分钟，但 runner 镜像或上游基线一变就可能失效，
+      # 失效时表现为莫名其妙的链接错误。要用就把下面 4 行取消注释。
+      # - name: 恢复工具链（可选）
+      #   uses: actions/cache@v4
+      #   with:
+      #     path: sources/openwrt/staging_dir
+      #     key: staging-${{ runner.os }}-${{ hashFiles('port/sources.lock.json') }}-${{ github.run_id }}
+      #     restore-keys: |
+      #       staging-${{ runner.os }}-${{ hashFiles('port/sources.lock.json') }}-
 
       - name: 取运行时素材与签名密钥
         env:
@@ -270,23 +406,29 @@ jobs:
         env:
           TYFZA1_RUNTIME_INPUTS: ${{ github.workspace }}/artifacts/runtime-inputs
           TYFZA1_SIGNING_KEYS: ${{ github.workspace }}/artifacts/signing
+          CCACHE_DIR: /home/runner/.ccache
+          CCACHE_MAXSIZE: 3G
+          CCACHE_COMPRESS: "true"
         run: |
           export PATH="/usr/lib/llvm-18/bin:$PATH"
+          ccache -z
           sh port/scripts/build.sh sources/openwrt "$(nproc)" 2>&1 | tee artifacts/build.log
+          echo "--- ccache 命中统计 ---"
+          ccache -s | tee -a artifacts/build.log
 
       - name: 单独编译 lucky 核心（=m，world 不会编它）
         run: |
           export PATH="/usr/lib/llvm-18/bin:$PATH"
           cd sources/openwrt
           grep -q '^CONFIG_PACKAGE_lucky=m' .config || {
-            echo "::error::.config 里没有 CONFIG_PACKAGE_lucky=m，无法单独编译核心"
+            echo "::error::.config 里没有 CONFIG_PACKAGE_lucky=m，无法单独编核；先确认补丁脚本已生效"
             exit 1
           }
           if ! make package/feeds/lucky/lucky/compile -j"$(nproc)" V=s 2>&1 | tail -60; then
-            echo "第一次目标失败，尝试 package/lucky/compile"
+            echo "第一个目标失败，改试 package/lucky/compile"
             make package/lucky/compile -j"$(nproc)" V=s 2>&1 | tail -60
           fi
-          find bin -type f -name 'lucky-*.apk' -o -type f -name 'lucky-*.ipk' | head
+          find bin -type f \( -name 'lucky-*.apk' -o -name 'lucky-*.ipk' \) -printf '%p  %k KB\n'
 
       - name: 校验板型与 LuCI 回归
         run: |
@@ -305,7 +447,68 @@ jobs:
           sh scripts/package_release.sh sources/openwrt artifacts/release
           git archive --format=tar.gz --prefix=PonWRT-TYFZA1/ HEAD \
             > artifacts/release/PonWRT-TYFZA1-source.tar.gz
-          du -h artifacts/release/sysupgrade.bin
+
+      - name: 核对固件里没混进 lucky 核心
+        run: |
+          set -u
+          SIZE=$(stat -c%s artifacts/release/sysupgrade.bin)
+          MB=$((SIZE / 1048576))
+          echo "sysupgrade.bin = ${MB} MB（上游基线 30 MB，带 lucky 核心会到 45 MB）"
+          # 上游 embed_kmods.sh 会把 compat.config 里 =m 的包预置到 rootfs 的离线仓库
+          if grep -rqz 'tyfza1/kmods/lucky-' sources/openwrt/build_dir/*/root-*/usr/share/tyfza1/kmods/ 2>/dev/null \
+             || find sources/openwrt/build_dir -path '*usr/share/tyfza1/kmods/lucky-*' -print -quit 2>/dev/null | grep -q .; then
+            echo "::error::固件里又出现了 /usr/share/tyfza1/kmods/lucky-*.apk：compat.config 里一定还有 CONFIG_PACKAGE_lucky=m，删除它"
+            exit 1
+          fi
+          if [ "$MB" -ge 38 ]; then
+            echo "::warning::固件 ${MB}MB 偏大（预期 30-34MB），先确认 lucky 核心没被预置进 /usr/share/tyfza1/kmods/"
+          fi
+
+      - name: 核对预置文件已进固件（Lucky 页面配置 / 时区 / LAN / ntfs3）
+        run: |
+          set -u
+          R=$(ls -d sources/openwrt/build_dir/target-*/root-* 2>/dev/null | head -1)
+          if [ -z "${R:-}" ]; then
+            echo "::warning::找不到 root 目录，跳过预置文件核对"
+            exit 0
+          fi
+          ok=1
+          for f in etc/config/lucky etc/uci-defaults/96-lucky-dir \
+                   etc/uci-defaults/97-tyfza1-timezone-sg etc/uci-defaults/97-tyfza1-lan-ip \
+                   etc/hotplug.d/block/90-ntfs3-options; do
+            if [ -e "$R/$f" ]; then echo "OK   /$f"; else echo "::error::固件里缺少 /$f"; ok=0; fi
+          done
+          # 网络共享菜单应已移除（luci-app-samba4 不再装），unishare 应已装入
+          if grep -q '^P:luci-app-samba4$' "$R/lib/apk/db/installed" 2>/dev/null; then
+            echo "::error::固件里还装了 luci-app-samba4：网络共享菜单没删干净"; ok=0
+          else
+            echo "OK   网络共享菜单(luci-app-samba4)已移除"
+          fi
+          if grep -q '^P:luci-app-unishare$' "$R/lib/apk/db/installed" 2>/dev/null; then
+            echo "OK   luci-app-unishare 已装入固件"
+          else
+            echo "::warning::固件里没看到 luci-app-unishare，确认 unishare 是否成功编进固件"
+          fi
+          # 精简：这些旧插件不应再出现在固件里
+          for p in openvpn-openssl zerotier mosquitto-client-ssl luci-app-zerotier \
+                   luci-theme-vantage luci-app-vantage; do
+            if grep -q "^P:${p}\$" "$R/lib/apk/db/installed" 2>/dev/null; then
+              echo "::error::固件里还装了应删除的 ${p}"; ok=0
+            fi
+          done
+          # honk / maofan 应已装入
+          for p in luci-app-honk honk luci-theme-maofan luci-app-maofan maofan-data; do
+            if grep -q "^P:${p}\$" "$R/lib/apk/db/installed" 2>/dev/null; then
+              echo "OK   ${p} 已装入固件"
+            else
+              echo "::warning::固件里没看到 ${p}"
+            fi
+          done
+          if [ -e "$R/usr/bin/lucky" ]; then
+            echo "::error::固件里居然有 /usr/bin/lucky：核心又被打进固件了，体积会回到 45MB"
+            ok=0
+          fi
+          [ "$ok" = 1 ] || exit 1
 
       - name: 收集 lucky 核心安装包（=m，不进固件）
         run: |
@@ -315,7 +518,7 @@ jobs:
             -exec cp -v {} artifacts/extras/ \; || true
           ls -l artifacts/extras || true
           if [ -z "$(ls -A artifacts/extras 2>/dev/null)" ]; then
-            echo "::warning::没找到 lucky 核心包（可能 feeds 没拉到或包名不同）"
+            echo "::warning::没找到 lucky 核心包（可能 feeds 没拉到，或包名不同）"
           fi
 
       - name: 上传 Actions 产物
@@ -339,8 +542,8 @@ jobs:
             echo "### $TAG"
             echo ""
             echo "- 上游基线：$(git rev-parse --short HEAD)"
-            echo "- 装进固件：luci-app-lucky（界面）、Vantage 主题+应用、openvpn-openssl、zerotier + LuCI、mosquitto-client-ssl"
-            echo "- lucky 核心不装进固件：同页附件 lucky-*.apk，刷完机自己装"
+            echo "- 装进固件：luci-app-lucky（界面，约 200KB）、maofan 主题+应用+数据+stun、honk 面板+核心、luci-app-unishare"
+            echo "- lucky 核心不进固件（省约 14MB）：同页附件 lucky-*.apk，刷完机自己装"
             echo "- sysupgrade.bin 大小：$(du -h artifacts/release/sysupgrade.bin | cut -f1)"
             echo ""
             echo "直刷：sysupgrade.bin"
@@ -366,8 +569,9 @@ jobs:
           done
           if [ -n "$FILES" ]; then
             gh release upload "$TAG" $FILES --repo "$GITHUB_REPOSITORY" --clobber
-            echo "### lucky 核心已上传（后期手动装）：$FILES" >> "$GITHUB_STEP_SUMMARY"
+            echo "### lucky 安装包已上传（后期手动装）：$FILES" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "::warning::没有 lucky 核心包可上传（见上一步日志）"
+            echo "::warning::没有 lucky 安装包可上传（见上一步日志）"
           fi
           echo "### 已发布：$TAG" >> "$GITHUB_STEP_SUMMARY"
+          echo "https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG"
