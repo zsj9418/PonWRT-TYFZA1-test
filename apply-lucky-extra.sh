@@ -4,8 +4,12 @@
 # 执行顺序：① 检查仓库 → ② 先加 feed 源地址 → ③ 再加包选择
 #          → ④ 加 feeds 安装逻辑 → ⑤ 汇总
 #
-# 只在三个文件里加东西，不改上游任何已有行。tyfza1-extra 段落是"整段重写"，
+# 只往少数几个文件里加/改东西，不改上游其余已有行。tyfza1-extra 段落是"整段重写"，
 # 所以想增删源/包，只改下面第 1 节的变量，再跑一遍就生效（重复跑不会叠加）。
+#
+# 除了 configs/feeds.conf、port/configs/tyfza1-compat.config、scripts/prepare_luci_feeds.sh
+# 这三个文件，本脚本还会：去掉 base-files.mk 里的 video feed、关掉上游"网络共享"菜单、
+# 同步更新断言源列表的上游测试。另有若干叠加文件随仓库一起进 base-files（见 README）。
 #
 # 用法：  sh apply-lucky-extra.sh /path/to/PonWRT-TYFZA1
 #         SKIP_NET_CHECK=1 sh apply-lucky-extra.sh .      # 不联网校验源地址
@@ -17,22 +21,33 @@ ROOT=${1:-$(pwd)}
 
 # feed 源：  名字|仓库地址        （跟默认分支最新，不锁 commit）
 FEEDS='lucky|https://github.com/gdy666/luci-app-lucky.git
-vantage|https://github.com/anothaDev/luci-theme-vantage.git'
+maofan|https://github.com/huladabang/luci-theme-maofan.git
+small|https://github.com/kenzok8/small.git'
 
 # 从上面这些 feed 里要装进固件的包（会 feeds install）
-FEED_PKGS='lucky luci-app-lucky luci-theme-vantage luci-app-vantage'
+# maofan 四件套：luci-theme-maofan(主题) + luci-app-maofan(概览应用) + maofan-data(数据采集) + maofan-stun(NAT探测)
+# honk 两件：luci-app-honk(面板) + honk(核心，kenzok8/small)
+FEED_PKGS='lucky luci-app-lucky luci-theme-maofan luci-app-maofan maofan-data maofan-stun luci-app-honk honk'
 
-# 官方 feed 里没有、要从别的仓库取源码的 LuCI 应用：  名字|仓库|在仓库里的目录
-EXT_APPS='luci-app-zerotier|https://github.com/immortalwrt/luci.git|applications/luci-app-zerotier'
+# 官方 feed 里没有、要从别的仓库取源码的应用：  名字|仓库|在仓库里的目录
+# unishare 三件套：luci-app-unishare(界面) → unishare(统一共享管理) → webdav2(WebDAV 后端)
+EXT_APPS='luci-app-unishare|https://github.com/linkease/nas-packages-luci.git|luci/luci-app-unishare
+unishare|https://github.com/linkease/nas-packages.git|network/services/unishare
+webdav2|https://github.com/linkease/nas-packages.git|network/services/webdav2'
 
 # 全部要编进固件的包（写进 tyfza1-compat.config，=y）
-PKGS='luci-app-lucky luci-theme-vantage luci-app-vantage openvpn-openssl zerotier mosquitto-client-ssl'
+PKGS='luci-app-lucky luci-theme-maofan luci-app-maofan maofan-data maofan-stun luci-app-honk honk luci-app-unishare'
 
-# 只编译成 apk、不装进固件的包（写 =m）：lucky 核心太大，后期单独上传安装
+# 关掉的上游包（写进 tyfza1-compat.config，`# ... is not set`）
+# 上游“网络共享”菜单 = luci-app-samba4；改用 luci-app-unishare 接管 NAS 入口。
+# 注意：samba4-server 必须保留——它是 unishare 的后端依赖，删了 unishare 就装不上。
+DISABLE_PKGS='luci-app-samba4 luci-i18n-samba4-zh-cn'
+
+# 只编译成 apk、不装进固件的包（写 =m）：lucky 核心太大，单独上传
 MOD_PKGS='lucky'
 
-# 本地包/翻译包：不在 feeds 里，靠 sed 写进 .config，编不过不报错
-SOFT_PKGS='luci-app-zerotier luci-i18n-zerotier-zh-cn luci-i18n-vantage-theme-zh-cn luci-i18n-vantage-zh-cn'
+# 本地包/翻译包：不在 feeds 里，靠 sed 写进 .config，编不过不报错（当前为空）
+SOFT_PKGS=''
 
 # ============ 2. 内部变量 ============
 
@@ -67,6 +82,8 @@ exit 1
 }
 done
 say '1/5' "仓库检查通过：$ROOT"
+[ -d port/overlay/target/linux/rtl9617c/base-files ] \
+|| echo '  提示：没有 port/overlay/target/linux/rtl9617c/base-files/，Lucky 页面会报错、openvpn-8894 不会进固件' >&2
 BEFORE=$(cksum configs/feeds.conf port/configs/tyfza1-compat.config scripts/prepare_luci_feeds.sh)
 echo "  要加的源：$(echo $FEED_NAMES)"
 echo "  装进固件（=y）：$PKGS"
@@ -107,28 +124,52 @@ fi
 done
 fi
 
+# 软件源严格按 openwrt 快照 5 条：去掉上游 base-files.mk 里的 video feed
+# （base-files.mk 的 FeedSourcesAppendAPK 生成 /etc/apk/repositories.d/distfeeds.list）
+BFMK=port/overlay/target/linux/rtl9617c/base-files.mk
+if [ -f "$BFMK" ] && grep -q 'telephony video,' "$BFMK"; then
+sed -i 's/telephony video,/telephony,/' "$BFMK"
+echo '  [源] base-files.mk 去掉 video feed（现为 base/luci/packages/routing/telephony）'
+fi
+# 同步更新断言该源列表的上游测试，避免 CI 误报
+APKTEST=scripts/test_apk_repository_config.py
+if [ -f "$APKTEST" ] && grep -q "'telephony', 'video')" "$APKTEST"; then
+sed -i "s/'telephony', 'video')/'telephony')/" "$APKTEST"
+echo '  [源] test_apk_repository_config.py 的期望源列表同步去掉 video'
+fi
+
 # ============ 5. ③ 再加包选择 ============
 
 say '3/5' '添加包选择 → port/configs/tyfza1-compat.config'
 TMP=$(mktemp)
 strip_section port/configs/tyfza1-compat.config > "$TMP"
+# 去掉上游“网络共享”(samba4) 菜单行（保留 samba4-server，unishare 依赖它）
+for p in $DISABLE_PKGS; do
+sed -i "/^CONFIG_PACKAGE_$p=/d; /^# CONFIG_PACKAGE_$p is not set$/d" "$TMP"
+done
 {
 printf '\n'
 printf '# --- tyfza1-extra BEGIN ---\n'
 printf '# 由 apply-lucky-extra.sh 生成；改包列表请改脚本里的 PKGS / MOD_PKGS 后重跑本脚本。\n'
 printf '# 上面的 feed 都不锁 commit，跟随各自默认分支最新。\n'
+printf '# 编译加速：开 ccache，配合 Actions 缓存，第二次编译省一大半时间。\n'
+printf '# 只是给编译器套一层缓存，不改代码也不改产物体积。\n'
+printf 'CONFIG_CCACHE=y\n'
 for p in $PKGS; do
 printf 'CONFIG_PACKAGE_%s=y\n' "$p"
 done
-printf '# lucky 核心太大：只编译成 apk（=m），不装进固件，后期单独上传安装。\n'
-printf '# 界面包 luci-app-lucky 已装进固件，它自带的 +lucky 依赖由 prepare 脚本去掉。\n'
-for p in $MOD_PKGS; do
-printf 'CONFIG_PACKAGE_%s=m\n' "$p"
+# 关掉上游“网络共享”菜单（unishare 接管 NAS 入口；samba4-server 保留作后端）
+for p in $DISABLE_PKGS; do
+printf '# CONFIG_PACKAGE_%s is not set\n' "$p"
 done
+printf '# 注意：lucky 核心的 =m 绝对不能写在这个文件里！\n'
+printf '# 上游 scripts/embed_kmods.sh 会把这个文件里所有 =m 的包用 apk fetch 预置进\n'
+printf '# /usr/share/tyfza1/kmods/，等于又把 13.7MB 核心塞回固件，体积白改。\n'
+printf '# lucky=m 只写进 .config（见 prepare_luci_feeds.sh 那一段）。\n'
 printf '# --- tyfza1-extra END ---\n'
 } >> "$TMP"
 mv "$TMP" port/configs/tyfza1-compat.config
-echo "  已写入 $(echo $PKGS | wc -w) 行 =y，$(echo $MOD_PKGS | wc -w) 行 =m（只编不装）"
+echo "  已写入 $(echo $PKGS | wc -w) 行 =y；lucky 的 =m 交给 prepare 脚本写 .config（写这里会被预置进固件）"
 
 # ============ 6. ④ 加 feeds 安装逻辑 ============
 
@@ -137,14 +178,14 @@ TMP=$(mktemp)
 strip_section scripts/prepare_luci_feeds.sh > "$TMP"
 {
 printf '\n'
-printf '# --- tyfza1-extra BEGIN: lucky / vantage / luci-app-zerotier ---\n'
+printf '# --- tyfza1-extra BEGIN: lucky / maofan / honk / unishare ---\n'
 printf '# 由 apply-lucky-extra.sh 生成，每次运行整段重写，别手改这里。\n'
 printf '# 单测 fixture 只拷了 scripts/ 和 configs/，有 port/configs 才算真仓库。\n'
 printf 'if [ -f "$P/port/configs/tyfza1-compat.config" ]; then\n'
 printf '# ① 先更新第三方 feed（源地址已在 configs/feeds.conf 里）\n'
 printf './scripts/feeds update %s\n' "$FEED_NAMES"
-printf '# ② 界面进固件、核心后期单独装：去掉 luci-app-lucky 的 LUCI_DEPENDS 里的 +lucky，\n'
-printf '#    否则 defconfig 会顺着依赖把 lucky 核心也塞进固件，固件体积就大了。\n'
+printf '# lucky 界面进固件、核心后期单独装：去掉 luci-app-lucky 的 LUCI_DEPENDS 里的 +lucky，\n'
+printf '# 否则 defconfig 会顺着依赖把核心也塞进固件，固件体积就大了。\n'
 cat <<'LUCKY_DEPS'
 LUCKY_APP_MK="$TREE/feeds/lucky/luci-app-lucky/Makefile"
 if [ -f "$LUCKY_APP_MK" ]; then
@@ -155,8 +196,36 @@ fi
 else
 echo "warning: 找不到 $LUCKY_APP_MK，lucky 核心可能仍会被拉进固件" >&2
 fi
+# 菜单默认 depends.uci: lucky —— 固件里没有 /etc/config/lucky（核心是后期装的）时，
+# LuCI 会把 Lucky 菜单项藏起来，表现就是"包装了、界面没入口"。
+LUCKY_MENU="$TREE/feeds/lucky/luci-app-lucky/root/usr/share/luci/menu.d/luci-app-lucky.json"
+if [ -f "$LUCKY_MENU" ]; then
+if command -v python3 >/dev/null 2>&1; then
+python3 - "$LUCKY_MENU" <<'LUCKY_MENU_FIX'
+import io, json, sys
+p = sys.argv[1]
+with io.open(p, encoding='utf-8') as fh:
+    d = json.load(fh)
+for v in d.values():
+    if isinstance(v, dict) and isinstance(v.get('depends'), dict):
+        v['depends'].pop('uci', None)
+        if not v['depends']:
+            v.pop('depends')
+with io.open(p, 'w', encoding='utf-8') as fh:
+    fh.write(json.dumps(d, indent='\t', ensure_ascii=False) + '\n')
+LUCKY_MENU_FIX
+else
+sed -i -e '/"uci": { "lucky": true }/d' \
+-e 's/\("acl": \[ "luci-app-lucky" \]\),/\1/' "$LUCKY_MENU"
+fi
+if grep -q '"uci"' "$LUCKY_MENU"; then
+echo "warning: 菜单的 uci 门控没去掉，LuCI 里可能看不到 Lucky（核心没装时）" >&2
+fi
+else
+echo "warning: 找不到 $LUCKY_MENU，菜单可能因缺 /etc/config/lucky 而隐藏" >&2
+fi
 LUCKY_DEPS
-printf '# ③ 官方 LuCI feed 里没有的应用：取别的仓库最新源码放到 package/\n'
+printf '# ② 官方 LuCI feed 里没有的应用：取别的仓库最新源码放到 package/\n'
 echo "$EXT_APPS" | while IFS='|' read -r app repo path; do
 [ -n "$app" ] || continue
 printf 'APP="%s"\n' "$app"
@@ -171,13 +240,20 @@ printf 'test -f "$TREE/package/$APP/Makefile" || { echo "missing package/$APP/Ma
 printf 'sed -i "s#^include \\.\\./\\.\\./luci\\.mk#include $(TOPDIR)/feeds/luci/luci.mk#" "$TREE/package/$APP/Makefile"\n'
 printf 'grep -q "feeds/luci/luci.mk" "$TREE/package/$APP/Makefile" || echo "warning: $APP 的 Makefile 没有 include feeds/luci/luci.mk" >&2\n'
 done
-printf '# ④ 再装包（.config 里那套 install 列表在这些 feed 出现前就算过了）\n'
+printf '# ③ 再装包（.config 里那套 install 列表在这些 feed 出现前就算过了）\n'
 printf './scripts/feeds install %s\n' "$FEED_PKGS"
-printf '# ⑤ 本地包/翻译包直接写进 .config（去重，避免 is not set 冲突）\n'
+printf '# ④ 本地包/翻译包直接写进 .config（去重，避免 is not set 冲突）\n'
 printf 'for pkg in %s; do\n' "$SOFT_PKGS"
 printf 'sed -i "/^CONFIG_PACKAGE_$pkg=/d" .config\n'
 printf 'sed -i "/^# CONFIG_PACKAGE_$pkg is not set$/d" .config\n'
 printf 'echo "CONFIG_PACKAGE_$pkg=y" >> .config\n'
+printf 'done\n'
+printf '# ⑥ lucky 核心只编不装：=m 只写 .config，绝不写 compat.config\n'
+printf '# （embed_kmods.sh 会把 compat.config 里所有 =m 的 apk 预置进固件，体积就白省了）\n'
+printf 'for pkg in %s; do\n' "$MOD_PKGS"
+printf 'sed -i "/^CONFIG_PACKAGE_$pkg=/d" .config\n'
+printf 'sed -i "/^# CONFIG_PACKAGE_$pkg is not set$/d" .config\n'
+printf 'echo "CONFIG_PACKAGE_$pkg=m" >> .config\n'
 printf 'done\n'
 printf 'fi\n'
 printf '# --- tyfza1-extra END ---\n'
@@ -196,9 +272,21 @@ echo "  已更新：configs/feeds.conf、port/configs/tyfza1-compat.config、scr
 fi
 echo ''
 echo "版本策略：以下全部跟随各自默认分支最新，不锁 commit"
-echo "  lucky           https://github.com/gdy666/luci-app-lucky.git"
-echo "  Vantage 主题/应用 https://github.com/anothaDev/luci-theme-vantage.git"
-echo "  luci-app-zerotier https://github.com/immortalwrt/luci.git"
+echo "  lucky            https://github.com/gdy666/luci-app-lucky.git"
+echo "  maofan 主题/应用/数据/stun https://github.com/huladabang/luci-theme-maofan.git"
+echo "  honk 面板/核心    https://github.com/kenzok8/small.git"
+echo "  unishare 三件套   https://github.com/linkease/nas-packages-luci.git + nas-packages.git"
+echo ''
+echo "本次定制："
+echo "  - 主题：删 Vantage，改 maofan（主题+应用+数据采集+NAT探测 四件套）"
+echo "  - 代理：加 honk 面板 + 核心（kenzok8/small）"
+echo "  - 精简：删 luci-app-zerotier/zerotier、openvpn-openssl、mosquitto-client-ssl（含 openvpn-8894 叠加文件）"
+echo "  - 网络共享：关掉 luci-app-samba4 菜单，改用 luci-app-unishare（samba4-server 保留作后端）"
+echo "  - openssh-sftp-server：上游已内置 =y，无需改动"
+echo "  - 软件源：去掉 video，严格 base/luci/packages/routing/telephony 5 条 openwrt 快照源"
+echo "  - 时区：新加坡（叠加文件 97-tyfza1-timezone-sg）"
+echo "  - LAN 默认 IP：192.168.3.3（叠加文件 97-tyfza1-lan-ip）"
+echo "  - ntfs3 挂载：rw,relatime,uid=65534,gid=65534,force,iocharset=utf8（叠加文件 hotplug.d/block/90-ntfs3-options）"
 echo ''
 echo "注意：不锁版本，同一份配置不同时间可能编出不同固件。"
 echo "上游更新后：git pull，再执行本脚本即可。"
