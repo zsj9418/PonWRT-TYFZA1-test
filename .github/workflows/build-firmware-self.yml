@@ -130,8 +130,14 @@ jobs:
           # 网络共享 → unishare：关掉 samba4 菜单、保留 samba4-server、加上 unishare
           grep -qx 'CONFIG_PACKAGE_luci-app-unishare=y' port/configs/tyfza1-compat.config \
             || bad "tyfza1-compat.config 里缺 CONFIG_PACKAGE_luci-app-unishare=y"
-          grep -qx '# CONFIG_PACKAGE_luci-app-samba4 is not set' port/configs/tyfza1-compat.config \
-            || bad "没有关掉上游网络共享菜单 luci-app-samba4"
+          # 关 samba4 菜单不能在 compat.config 里写 "is not set"：上游 build.sh 会拿它逐行
+          # 核对 defconfig 后的 .config，而 feed 包的 "is not set" 经 defconfig 不回写 → exit 1。
+          # 关闭逻辑改到 prepare_luci_feeds.sh 里写 .config（见该脚本 ⑤ 段）。
+          if grep -qE '^#? ?CONFIG_PACKAGE_luci-(app|i18n)-samba4' port/configs/tyfza1-compat.config; then
+            bad "compat.config 里不应出现 luci-app-samba4 / luci-i18n-samba4-zh-cn（会触发上游 defconfig 核对失败）"
+          fi
+          grep -q 'for pkg in luci-app-samba4' scripts/prepare_luci_feeds.sh \
+            || bad "prepare_luci_feeds.sh 里没有把 luci-app-samba4 关进 .config 的逻辑"
           grep -qx 'CONFIG_PACKAGE_samba4-server=y' port/configs/tyfza1-compat.config \
             || bad "samba4-server 没了：它是 unishare 的后端依赖，删了 unishare 装不上"
           grep -q 'unishare' scripts/prepare_luci_feeds.sh \
@@ -416,6 +422,12 @@ jobs:
           sh port/scripts/build.sh sources/openwrt "$(nproc)" 2>&1 | tee artifacts/build.log
           echo "--- ccache 命中统计 ---"
           ccache -s | tee -a artifacts/build.log
+
+      - name: 诊断：.config 里 samba4 / lucky 相关行（编译后打印，便于排查）
+        if: always()
+        run: |
+          echo "--- sources/openwrt/.config 中 samba4 / lucky 相关行 ---"
+          grep -nE 'samba4|lucky' sources/openwrt/.config 2>/dev/null || echo "(读不到 .config，或没有匹配行)"
 
       - name: 单独编译 lucky 核心（=m，world 不会编它）
         run: |
