@@ -158,10 +158,11 @@ printf 'CONFIG_CCACHE=y\n'
 for p in $PKGS; do
 printf 'CONFIG_PACKAGE_%s=y\n' "$p"
 done
-# 关掉上游“网络共享”菜单（unishare 接管 NAS 入口；samba4-server 保留作后端）
-for p in $DISABLE_PKGS; do
-printf '# CONFIG_PACKAGE_%s is not set\n' "$p"
-done
+# 关闭上游包（网络共享菜单 luci-app-samba4 / samba4 中文翻译）不在这里写“is not set”：
+# 上游 port/scripts/build.sh 会拿本文件逐行核对 make defconfig 后的 .config，
+# 而 feed 包的“# ... is not set”经 defconfig 不一定回写（core 包如 dnsmasq 会回写，
+# feed 包如 luci-app-samba4 不会）→ 核对直接 exit 1。
+# 关闭逻辑改到 prepare_luci_feeds.sh 里直接写 .config（见步骤④的 ⑤ 段），本文件只删上游 =y 行。
 printf '# 注意：lucky 核心的 =m 绝对不能写在这个文件里！\n'
 printf '# 上游 scripts/embed_kmods.sh 会把这个文件里所有 =m 的包用 apk fetch 预置进\n'
 printf '# /usr/share/tyfza1/kmods/，等于又把 13.7MB 核心塞回固件，体积白改。\n'
@@ -254,6 +255,14 @@ printf 'for pkg in %s; do\n' "$MOD_PKGS"
 printf 'sed -i "/^CONFIG_PACKAGE_$pkg=/d" .config\n'
 printf 'sed -i "/^# CONFIG_PACKAGE_$pkg is not set$/d" .config\n'
 printf 'echo "CONFIG_PACKAGE_$pkg=m" >> .config\n'
+printf 'done\n'
+printf '# ⑤ 关闭上游包（网络共享菜单 luci-app-samba4 等）：只写 .config，绝不写 compat.config\n'
+printf '# （上游 build.sh 拿 compat.config 逐行核对 .config；feed 包的“is not set”\n'
+printf '#  经 defconfig 不一定回写，写 compat.config 会让核对失败、编译直接退出）\n'
+printf 'for pkg in %s; do\n' "$DISABLE_PKGS"
+printf 'sed -i "/^CONFIG_PACKAGE_$pkg=/d" .config\n'
+printf 'sed -i "/^# CONFIG_PACKAGE_$pkg is not set$/d" .config\n'
+printf 'echo "# CONFIG_PACKAGE_$pkg is not set" >> .config\n'
 printf 'done\n'
 printf 'fi\n'
 printf '# --- tyfza1-extra END ---\n'

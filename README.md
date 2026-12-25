@@ -111,7 +111,7 @@ apk add --allow-untrusted /tmp/lucky-*.apk
 | 主题换 **maofan**（删 Vantage） | 删 `luci-theme-vantage` / `luci-app-vantage` 与 vantage feed，改加 maofan 四件套：`luci-theme-maofan`(主题) + `luci-app-maofan`(概览应用) + `maofan-data`(数据采集，含 collector 服务) + `maofan-stun`(NAT 探测)；主题包自带 `30-luci-theme-maofan` 会切到 maofan | `apply-lucky-extra.sh` 的 `FEEDS` / `FEED_PKGS` / `PKGS` |
 | 加 **honk 面板 + 核心** | 加 `kenzok8/small` feed，装 `luci-app-honk`(面板) + `honk`(核心，预编译 aarch64 二进制；依赖 `kmod-sched-bpf`/`kmod-veth`/`kmod-nft-queue`/`v2ray-geoip`/`v2ray-geosite` 等，由快照源解析) | `apply-lucky-extra.sh` 的 `FEEDS` / `FEED_PKGS` / `PKGS` |
 | **精简**：删多余插件 | 删 `luci-app-zerotier` + `zerotier`、`openvpn-openssl`、`mosquitto-client-ssl`；并删除套件自带的 `openvpn-8894` 叠加文件（init.d / 配置 / uci-defaults） | `apply-lucky-extra.sh` 的 `PKGS` / `EXT_APPS`；叠加目录 |
-| 删除“网络共享”，改用 **luci-app-unishare** | 关掉 `luci-app-samba4` + `luci-i18n-samba4-zh-cn` 菜单；**保留 `samba4-server`**（unishare 的后端依赖）；加入 `luci-app-unishare`（源码：`linkease/nas-packages-luci` → `luci/luci-app-unishare`，依赖 `unishare` → `webdav2`，均在 `linkease/nas-packages`） | `apply-lucky-extra.sh` 的 `PKGS` / `DISABLE_PKGS` / `EXT_APPS` |
+| 删除“网络共享”，改用 **luci-app-unishare** | 关掉 `luci-app-samba4` + `luci-i18n-samba4-zh-cn` 菜单；**保留 `samba4-server`**（unishare 的后端依赖）；加入 `luci-app-unishare`（源码：`linkease/nas-packages-luci` → `luci/luci-app-unishare`，依赖 `unishare` → `webdav2`，均在 `linkease/nas-packages`） | `apply-lucky-extra.sh` 的 `PKGS` / `DISABLE_PKGS` / `EXT_APPS`；关闭逻辑写进 `prepare_luci_feeds.sh` ⑤ 段 |
 | 加 **openssh-sftp-server** | 上游已内置 `CONFIG_PACKAGE_openssh-sftp-server=y`，无需改动 | — |
 | **ntfs3 挂载参数** | 叠加 hotplug 脚本，检测到 ntfs3 就用 `rw,relatime,uid=65534,gid=65534,force,iocharset=utf8` 重挂（中文文件名正常显示） | `port/overlay/.../base-files/etc/hotplug.d/block/90-ntfs3-options` |
 | **软件源严格 5 条** | 上游 `base-files.mk` 默认 6 条（多一个 `video`）；补丁去掉 video，只留 `base/luci/packages/routing/telephony` 的 openwrt 快照源 | `apply-lucky-extra.sh`（sed `base-files.mk`，并同步改 `test_apk_repository_config.py`） |
@@ -119,6 +119,13 @@ apk add --allow-untrusted /tmp/lucky-*.apk
 | **LAN 默认 IP 192.168.3.3** | 叠加 uci-defaults，把默认 `192.168.1.1` 改为 `192.168.3.3`（DHCP 段自动跟到 192.168.3.x；旧默认才改，用户自设的不动） | `.../base-files/etc/uci-defaults/97-tyfza1-lan-ip` |
 
 > **为什么“删网络共享”要保留 samba4-server**：`unishare` 的依赖是 `+samba4-server +webdav2`——它是“统一管理 samba/webdav 的前端”。所以只能删**菜单**（`luci-app-samba4`），不能删 `samba4-server`，否则 unishare 装不上。
+
+> **坑：关上游包不能写进 `tyfza1-compat.config`**。上游 `port/scripts/build.sh` 在 `make defconfig` 之后会拿
+> `tyfza1-compat.config` **逐行核对** `.config`：`=y` 行必须原样出现，`# ... is not set` 行也必须原样出现，
+> 对不上就 `exit 1`。实测 `core` 包（上游自带的 `dnsmasq`/`ip-tiny`）的 “is not set” 会回写，但 **feed 包
+> （`luci-app-samba4`）经 defconfig 不回写** → 核对失败、编译在 defconfig 后立刻退出（就是这次 CI 的报错）。
+> 所以关闭 `luci-app-samba4` 改成在 `prepare_luci_feeds.sh` 里、**defconfig 之前**直接往 `.config` 追加
+> `# CONFIG_PACKAGE_luci-app-samba4 is not set`；`tyfza1-compat.config` 里只删掉上游的 `=y` 行、不再出现该包。
 
 > unishare / webdav2 来自第三方仓库、**不锁版本**，且 `webdav2` 是 Go 包，会略微增加编译时间。
 
